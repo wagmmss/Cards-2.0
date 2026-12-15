@@ -63,6 +63,8 @@ interface InputPanelProps {
   guidCount: number;
   onImportGuidRegistry: (jsonText: string) => void;
   onExportGuidRegistry: () => void;
+  isSelective: boolean;
+  selectivePanel: React.ReactNode;
 }
 
 export const InputPanel: React.FC<InputPanelProps> = ({
@@ -100,6 +102,8 @@ export const InputPanel: React.FC<InputPanelProps> = ({
   guidCount,
   onImportGuidRegistry,
   onExportGuidRegistry,
+  isSelective,
+  selectivePanel,
 }) => {
   const pdfInputRef = useRef<HTMLInputElement>(null);
   const jsonFileInputRef = useRef<HTMLInputElement>(null);
@@ -612,9 +616,11 @@ export const InputPanel: React.FC<InputPanelProps> = ({
         )}
       </div>
 
+      {selectivePanel}
+
       {/* Row 4: Full Pipeline + Step-by-Step Action Bar */}
       <div className="pt-1 flex flex-wrap items-center justify-end gap-2.5">
-        {hasExistingCards && onAuditExistingDeck && (
+        {!isSelective && hasExistingCards && onAuditExistingDeck && (
           <button
             type="button"
             onClick={onAuditExistingDeck}
@@ -651,8 +657,8 @@ export const InputPanel: React.FC<InputPanelProps> = ({
           <Sparkles className="w-3.5 h-3.5 text-sky-400" />
           <span>
             {isGeneratingDeck
-              ? 'Recriando Deck JSON...'
-              : 'Passo 2: Recriar Deck JSON'}
+              ? isSelective ? 'Criando cards...' : 'Recriando Deck JSON...'
+              : isSelective ? 'Passo 2: Criar cards escolhidos' : 'Passo 2: Recriar Deck JSON'}
           </span>
         </button>
 
@@ -666,7 +672,9 @@ export const InputPanel: React.FC<InputPanelProps> = ({
             <Sparkles className="w-3.5 h-3.5" />
             <span>
               {isRunningFullPipeline
-                ? 'Executando Pipeline Completo...'
+                ? isSelective ? 'Executando fluxo seletivo...' : 'Executando Pipeline Completo...'
+                : isSelective
+                ? 'Fluxo seletivo (Mapa → sua revisão → Cards → Verificação)'
                 : 'Executar Pipeline Completo (Planejar → Julgar → Refazer → Confirmar)'}
             </span>
           </button>

@@ -5,13 +5,18 @@ import {
   ClinicalMapItem,
   ClinicalMapResponse,
   DomainProfile,
+  LearningDestination,
   PriorityLevel,
 } from '../types/deck';
+import { DESTINATION_LABELS } from '../utils/learningGaps';
 import { DOMAIN_PROFILE_CONFIGS, inferDomainProfile } from '../utils/domainProfiles';
 
 interface ClinicalMapSectionProps {
   clinicalMap: ClinicalMapResponse | null;
   onToggleMapItem: (id: string) => void;
+  onSetItemDestination: (id: string, destination: LearningDestination) => void;
+  pendingMemorizeIds: Set<string>;
+  newCardLimit: number;
   onToggleItemCardType: (id: string) => void;
   onAddCustomMapItem: (
     priority: PriorityLevel,
@@ -28,6 +33,9 @@ interface ClinicalMapSectionProps {
 export const ClinicalMapSection: React.FC<ClinicalMapSectionProps> = ({
   clinicalMap,
   onToggleMapItem,
+  onSetItemDestination,
+  pendingMemorizeIds,
+  newCardLimit,
   onToggleItemCardType,
   onAddCustomMapItem,
   onDeepenGuidelines,
@@ -76,6 +84,9 @@ export const ClinicalMapSection: React.FC<ClinicalMapSectionProps> = ({
     setShowAddForm(false);
   };
 
+  const isSelective = clinicalMap.mode === 'selective';
+  const pendingCount = pendingMemorizeIds.size;
+  const isOverLimit = isSelective && pendingCount > newCardLimit;
   const checkedCount = clinicalMap.items.filter((i) => i.checked).length;
   const visibleItems =
     activePriorityFilter === 'ALL'
@@ -99,19 +110,38 @@ export const ClinicalMapSection: React.FC<ClinicalMapSectionProps> = ({
             </span>
           </div>
           <p className="text-xs text-slate-400 mt-0.5 tabular-nums">
-            {checkedCount} de {clinicalMap.items.length} conceitos selecionados para o baralho
+            {isSelective ? (
+              <span className={isOverLimit ? 'text-red-300' : undefined}>
+                {pendingCount} de até {newCardLimit} cards novos nesta rodada
+                {isOverLimit && ` · mude ${pendingCount - newCardLimit} de destino`}
+              </span>
+            ) : (
+              `${checkedCount} de ${clinicalMap.items.length} conceitos selecionados para o baralho`
+            )}
           </p>
+          {isSelective && Boolean(clinicalMap.uncoveredGapIds?.length) && (
+            <p className="text-xs text-amber-300 mt-0.5">
+              {clinicalMap.uncoveredGapIds?.length} erro(s) ficaram sem conceito. Gere o mapa de
+              novo ou adicione o conceito manualmente.
+            </p>
+          )}
         </div>
 
         <button
           type="button"
           onClick={onRecreateCanonicalDeck}
-          disabled={isGeneratingDeck}
+          disabled={isGeneratingDeck || isOverLimit || (isSelective && pendingCount === 0)}
           className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-950 bg-sky-400 rounded-lg hover:bg-sky-300 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
         >
           <Sparkles className="w-3.5 h-3.5" />
           <span>
-            {isGeneratingDeck ? 'Gerando Deck...' : 'Confirmar Checklist P1–P4 e Gerar Deck'}
+            {isSelective
+              ? isGeneratingDeck
+                ? 'Criando cards...'
+                : `Criar ${pendingCount} card(s)`
+              : isGeneratingDeck
+                ? 'Gerando Deck...'
+                : 'Confirmar Checklist P1–P4 e Gerar Deck'}
           </span>
         </button>
       </div>
@@ -276,11 +306,15 @@ export const ClinicalMapSection: React.FC<ClinicalMapSectionProps> = ({
           <div
             key={item.id}
             className={`px-4 py-3 flex items-start justify-between gap-4 transition-colors ${
-              item.checked ? 'bg-[#0F1623]' : 'bg-[#0B0F17]/60 opacity-55'
+              item.checked
+                ? 'bg-[#0F1623]'
+                : isSelective
+                  ? 'bg-[#0B0F17]/60'
+                  : 'bg-[#0B0F17]/60 opacity-55'
             }`}
           >
             <div className="flex items-start gap-3 min-w-0">
-              <button
+              {!isSelective && <button
                 type="button"
                 onClick={() => onToggleMapItem(item.id)}
                 aria-label={`Marcar conceito ${item.subtopic}`}
@@ -291,7 +325,7 @@ export const ClinicalMapSection: React.FC<ClinicalMapSectionProps> = ({
                 ) : (
                   <Square className="w-4 h-4 text-slate-600" />
                 )}
-              </button>
+              </button>}
               <div className="min-w-0 space-y-0.5">
                 <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-400">
                   <span className="font-mono font-semibold text-sky-400">
@@ -301,6 +335,53 @@ export const ClinicalMapSection: React.FC<ClinicalMapSectionProps> = ({
                   <span className="font-medium text-slate-100">{item.subtopic}</span>
                 </div>
                 <p className="text-xs text-slate-300 leading-relaxed">{item.concept}</p>
+                {isSelective && (
+                  <>
+                    {item.guidelineNote && (
+                      <p
+                        className={`text-[11px] ${
+                          /^Divergência/i.test(item.guidelineNote)
+                            ? 'text-amber-300'
+                            : 'text-slate-400'
+                        }`}
+                      >
+                        {item.guidelineNote}
+                      </p>
+                    )}
+                    <p className="text-[11px] text-slate-400">
+                      {Boolean(item.gapIds?.length) && (
+                        <span className="text-sky-300">Erro seu. </span>
+                      )}
+                      {item.destinationReason}
+                    </p>
+                    <div
+                      role="group"
+                      aria-label={`Destino de ${item.subtopic}`}
+                      className="flex flex-wrap gap-1.5 pt-1"
+                    >
+                      {item.destination === 'memorize' && !pendingMemorizeIds.has(item.id) ? (
+                        <span className="text-[11px] text-emerald-300">Card criado</span>
+                      ) : (
+                        (Object.keys(DESTINATION_LABELS) as LearningDestination[]).map((dest) => (
+                          <button
+                            key={dest}
+                            type="button"
+                            aria-pressed={item.destination === dest}
+                            disabled={isGeneratingDeck}
+                            onClick={() => onSetItemDestination(item.id, dest)}
+                            className={`px-2 py-1 text-[11px] rounded border disabled:opacity-50 cursor-pointer ${
+                              item.destination === dest
+                                ? 'bg-sky-400 border-sky-400 text-slate-950 font-semibold'
+                                : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-slate-500'
+                            }`}
+                          >
+                            {DESTINATION_LABELS[dest]}
+                          </button>
+                        ))
+                      )}
+                    </div>
+                  </>
+                )}
               </div>
             </div>
 

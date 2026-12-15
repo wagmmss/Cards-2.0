@@ -177,6 +177,28 @@ SUAS DIRETRIZES INEGOCIÁVEIS DE ENGENHARIA COGNITIVA (MATUSCHAK & NIELSEN + FSR
 - PROIBIDO categorias antigas da FDA na gestação ("Categoria B/C/D/X").
 - "hint": sempre iniciando com "<b>Comentário:</b> " (ou precedido por <i>Legenda visual...</i><br><br> nos cards recognition, ou por <img ...><br><i>Legenda...</i><br><br> nos feedback) de 1 a 2 frases enxutas e de alto rendimento (110 a 280 caracteres visíveis medidos APÓS "<b>Comentário:</b> " excluindo <table>; comentários cirúrgicos de 85–109 chars são aceitos se já tiverem <b>negrito</b> e contraste diferencial; teto estrito de 320 chars), termos-chave em <b>negrito</b> e contraste diferencial/causal obrigatório.`;
 
+const FULL_COVERAGE_RULES: Array<[full: string, selective: string]> = [
+  [
+    '- **Regra "More Than You Think" (Matuschak):** Quando um conceito P1/P2 for central para o Internato, ataque-o por múltiplos ângulos complementares (ex.: reconhecimento → conduta imediata → mecanismo/armadilha diferencial), cada um em seu próprio card focado.',
+    '- **Um card por conceito (MODO SELETIVO):** cada conceito escolhido pelo estudante rende exatamente 1 card, no ângulo que corrige a falha dele. NÃO crie ângulos extras.',
+  ],
+  [
+    '- A quantidade final de cards deve refletir a cobertura clínica completa (P1 a P4) sem encher linguiça e **sem amputar conceitos essenciais**:',
+    '- MODO SELETIVO: a quantidade de cards novos é definida pelo estudante. NÃO busque cobertura completa do tema; P1–P4 indicam importância, não cota. Ao tratar cards existentes:',
+  ],
+];
+
+/** Mesmas regras de qualidade nos dois modos; só muda a regra de quantidade/cobertura. */
+export function getInternatoSystemInstruction(mode: 'selective' | 'full'): string {
+  if (mode === 'full') return INTERNATO_SYSTEM_INSTRUCTION;
+  return FULL_COVERAGE_RULES.reduce((text, [full, selective]) => {
+    if (!text.includes(full)) {
+      throw new Error('Regra de cobertura não encontrada na instrução do sistema.');
+    }
+    return text.replace(full, () => selective);
+  }, INTERNATO_SYSTEM_INSTRUCTION);
+}
+
 export function extractJsonBlock(text: string): string {
   if (!text) return '{}';
   const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);

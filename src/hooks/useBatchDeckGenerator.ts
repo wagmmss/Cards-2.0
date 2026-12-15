@@ -8,6 +8,8 @@ import {
   DomainProfile,
   ExtractedDeckMetadata,
   GeminiModelOption,
+  GenerationMode,
+  LearningGap,
   UploadedPdfFile,
 } from '../types/deck';
 import { buildGenericClinicalMap } from '../data/demoDecks';
@@ -17,6 +19,13 @@ import {
   sanitizeDeckKey,
   verifyDeckApi,
 } from '../utils/apiClient';
+import {
+  computeGapSignature,
+  copiesSourceQuestion,
+  getEligibleGaps,
+  getPendingMemorizeItems,
+  MAX_GAPS_PER_ROUND,
+} from '../utils/learningGaps';
 import { buildPdfImagesCatalog } from '../utils/materialImageMatcher';
 import {
   curateAndRebalanceDeck,
@@ -50,6 +59,10 @@ export function useBatchDeckGenerator(params: {
   setCurationStats: React.Dispatch<React.SetStateAction<DeckCurationStats | null>>;
   availableMediaNames?: string[];
   blockedImageFilenames?: string[];
+  generationMode: GenerationMode;
+  newCardLimit: number;
+  learningGaps: LearningGap[];
+  setLearningGaps: React.Dispatch<React.SetStateAction<LearningGap[]>>;
   autoResolveDeckMissingImages: (
     cards: CanonicalCard[],
     names?: string[]
@@ -72,9 +85,14 @@ export function useBatchDeckGenerator(params: {
     setCurationStats,
     availableMediaNames,
     blockedImageFilenames,
+    generationMode,
+    newCardLimit,
+    learningGaps,
+    setLearningGaps,
     autoResolveDeckMissingImages,
     showStatus,
   } = params;
+  const isSelective = generationMode === 'selective';
 
   const [isGeneratingMap, setIsGeneratingMap] = useState(false);
   const [isDeepeningGuidelines, setIsDeepeningGuidelines] = useState(false);
@@ -286,7 +304,15 @@ export function useBatchDeckGenerator(params: {
       });
 
   const handleGenerateClinicalMap = useCallback(
-    async (externalSignal?: AbortSignal): Promise<ClinicalMapResponse> => {
+    async (externalSignal?: AbortSignal): Promise<ClinicalMapResponse | null> => {
+      const eligibleGaps = isSelective ? getEligibleGaps(learningGaps) : [];
+      if (eligibleGaps.length > MAX_GAPS_PER_ROUND) {
+        showStatus(
+          `Você classificou ${eligibleGaps.length} erros para virar card. O máximo por rodada é ${MAX_GAPS_PER_ROUND}.`,
+          'error'
+        );
+        return null;
+      }
       const effectiveKey = sanitizeDeckKey(
         deckKey.trim() || extractedMeta.detectedDeckKey || 'tema_clinico_internato'
       );
@@ -306,7 +332,12 @@ export function useBatchDeckGenerator(params: {
         extractedMeta.rawCards,
         profileOverride
       );
-      setClinicalMap(optimisticMap);
+      // No seletivo, um rascunho genérico não serve: mantém o mapa anterior até a IA responder
+      const fallbackMap = isSelective ? null : optimisticMap;
+      if (fallbackMap) setClinicalMap(fallbackMap);
+      const fallbackNote = isSelective
+        ? 'Nenhum card foi criado.'
+        : 'Rascunho local mantido para edição.';
       setIsGeneratingMap(true);
       if (!externalSignal) {
         startTimer({
@@ -331,8 +362,8 @@ export function useBatchDeckGenerator(params: {
             : prev
         );
 
-        const existingSummary = extractedMeta.rawCards
-          .slice(0, 30)
+        const existingSummary = (isSelective ? cards : extractedMeta.rawCards)
+          .slice(0, isSelective ? 140 : 30)
           .map((c) => `ID ${c.id} [${c.type}]: ${c.topic} -> ${c.question.slice(0, 140)}`)
           .join('\n');
 
@@ -348,6 +379,8 @@ export function useBatchDeckGenerator(params: {
             existingJsonSummary: existingSummary,
             useGoogleSearch,
             model: selectedModel,
+            mode: generationMode,
+            learningGaps: eligibleGaps,
           }),
           timeoutMs: 165_000,
           signal: activeSignal,
@@ -355,13 +388,34 @@ export function useBatchDeckGenerator(params: {
 
         if (data?.fallback || data?.error) {
           showStatus(
-            `IA indisponível no Mapa Clínico (${data.error || 'erro desconhecido'}). Exibindo rascunho local para edição.`,
+            `IA indisponível no Mapa Clínico (${data.error || 'erro desconhecido'}). ${fallbackNote}`,
             'error'
           );
-          return optimisticMap;
+          return fallbackMap;
         }
 
         if (data && Array.isArray(data.items) && data.items.length > 0) {
+          if (isSelective) {
+            const selectiveMap: ClinicalMapResponse = {
+              ...data,
+              mode: 'selective',
+              deckKey: effectiveKey,
+              themeTitle: data.themeTitle || effectiveKey.replace(/_/g, ' '),
+              guidelineUpdates: Array.isArray(data.guidelineUpdates) ? data.guidelineUpdates : [],
+              groundingSources: Array.isArray(data.groundingSources) ? data.groundingSources : [],
+              gapSignature: computeGapSignature(learningGaps),
+            };
+            setClinicalMap(selectiveMap);
+            const suggested = getPendingMemorizeItems(selectiveMap, cards).length;
+            const uncovered = selectiveMap.uncoveredGapIds?.length || 0;
+            showStatus(
+              `Mapa pronto: ${suggested} conceito(s) sugerido(s) para memorizar. Revise os destinos antes de gerar.${
+                uncovered > 0 ? ` ${uncovered} erro(s) ficaram sem conceito no mapa.` : ''
+              }`,
+              uncovered > 0 ? 'info' : 'success'
+            );
+            return selectiveMap;
+          }
           setClinicalMap(data);
           const updCount = Array.isArray(data.guidelineUpdates) ? data.guidelineUpdates.length : 0;
           const srcCount = Array.isArray(data.groundingSources) ? data.groundingSources.length : 0;
@@ -371,17 +425,18 @@ export function useBatchDeckGenerator(params: {
           );
           return data;
         }
-        return optimisticMap;
+        if (isSelective) showStatus(`A IA retornou um mapa vazio. ${fallbackNote}`, 'error');
+        return fallbackMap;
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') {
-          return optimisticMap;
+          return fallbackMap;
         }
         const msg = err instanceof Error ? err.message : 'erro de rede';
         showStatus(
-          `Falha ao gerar Mapa Clínico (${msg}). Rascunho local mantido para edição.`,
+          `Falha ao gerar Mapa Clínico (${msg}). ${fallbackNote}`,
           'error'
         );
-        return optimisticMap;
+        return fallbackMap;
       } finally {
         setIsGeneratingMap(false);
         if (!externalSignal) {
@@ -390,9 +445,13 @@ export function useBatchDeckGenerator(params: {
       }
     },
     [
+      cards,
       deckKey,
       ensurePdfsUploadedToGemini,
       extractedMeta,
+      generationMode,
+      isSelective,
+      learningGaps,
       pdfs,
       selectedModel,
       selectedProfile,
@@ -625,12 +684,313 @@ export function useBatchDeckGenerator(params: {
     ]
   );
 
+  /** Repara só os cards informados, preservando ID, rastreio e a regra de não copiar a questão. */
+  const repairSelectiveCards = useCallback(
+    async (
+      targets: CanonicalCard[],
+      extraIssues: Map<number, string>,
+      map: ClinicalMapResponse,
+      apiPdfs: Array<Record<string, unknown>>,
+      gaps: LearningGap[],
+      signal: AbortSignal
+    ): Promise<CanonicalCard[]> => {
+      const issuesById = new Map<number, string[]>();
+      for (const flagged of findFlaggedCardsForRepair(targets, availableMediaNames)) {
+        issuesById.set(
+          flagged.card.id,
+          flagged.lint.warnings.map((w) => w.message)
+        );
+      }
+      for (const [id, issue] of extraIssues) {
+        issuesById.set(id, [...(issuesById.get(id) || []), issue]);
+      }
+      // Imagens embutidas viram marcadores: não são enviadas à IA e voltam intactas
+      const dataUris: string[] = [];
+      const tokenize = (html: string) =>
+        html.replace(/data:image\/[^"'\s>]+/gi, (uri) => `__EMBEDDED_DATA_URI_${dataUris.push(uri) - 1}__`);
+      const restore = (html: string) =>
+        html.replace(/__EMBEDDED_DATA_URI_(\d+)__/g, (token, idx) => dataUris[Number(idx)] ?? token);
+      const flaggedCards = targets
+        .filter((c) => issuesById.has(c.id))
+        .map(({ imageAlternatives: _omitAlt, isResolvingImage: _omitRes, ...rest }) => ({
+          ...rest,
+          question: tokenize(rest.question || ''),
+          hint: tokenize(rest.hint || ''),
+          warnings: issuesById.get(rest.id),
+        }));
+      if (flaggedCards.length === 0) return targets;
+
+      const repairedById = new Map<number, CanonicalCard>();
+      for (let i = 0; i < flaggedCards.length; i += 12) {
+        try {
+          const data = await fetchJsonWithTimeout<{
+            repairedCards?: CanonicalCard[];
+            fallback?: boolean;
+          }>('/api/gemini/repair-cards', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              deckKey: map.deckKey,
+              flaggedCards: flaggedCards.slice(i, i + 12),
+              clinicalMap: map,
+              pdfs: apiPdfs,
+              model: selectedModel,
+            }),
+            timeoutMs: 145_000,
+            signal,
+          });
+          if (data?.fallback || !Array.isArray(data?.repairedCards)) continue;
+          for (const repaired of data.repairedCards) repairedById.set(Number(repaired?.id), repaired);
+        } catch (err) {
+          if (signal.aborted) throw err;
+          // O linter continua sinalizando o card na tela.
+        }
+      }
+
+      return targets.map((card) => {
+        const repaired = repairedById.get(card.id);
+        if (!repaired || !repaired.question || copiesSourceQuestion(repaired, gaps)) return card;
+        const next = surgicalRepairCardLocal(
+          {
+            ...card,
+            type: repaired.type ?? card.type,
+            topic: repaired.topic || card.topic,
+            question: restore(repaired.question),
+            answer: repaired.answer ?? card.answer,
+            hint: repaired.hint ? restore(repaired.hint) : card.hint,
+            image_mode: repaired.image_mode ?? card.image_mode,
+          },
+          { availableMediaNames, preserveLocalAudio: true }
+        );
+        const before = lintCard(card, availableMediaNames).warnings.length;
+        const after = lintCard(next, availableMediaNames).warnings.length;
+        return after <= before ? next : card;
+      });
+    },
+    [availableMediaNames, selectedModel]
+  );
+
+  /**
+   * Modo seletivo: acrescenta 1 card por conceito pendente em "Memorizar".
+   * Cards existentes não são reconstruídos, podados nem renumerados.
+   */
+  const handleGenerateSelectiveCards = useCallback(
+    async (
+      externalSignal?: AbortSignal
+    ): Promise<{ newCards: CanonicalCard[]; roundMap: ClinicalMapResponse } | null> => {
+      const effectiveKey = sanitizeDeckKey(
+        deckKey.trim() || extractedMeta.detectedDeckKey || 'tema_clinico_internato'
+      );
+      if (
+        !clinicalMap ||
+        clinicalMap.mode !== 'selective' ||
+        clinicalMap.deckKey !== effectiveKey ||
+        clinicalMap.gapSignature !== computeGapSignature(learningGaps)
+      ) {
+        showStatus(
+          'O mapa não corresponde ao tema e aos erros atuais. Gere o mapa (Passo 1) e revise os destinos.',
+          'error'
+        );
+        return null;
+      }
+      const pendingItems = getPendingMemorizeItems(clinicalMap, cards);
+      if (pendingItems.length === 0) {
+        showStatus(
+          'Não há conceitos pendentes em "Memorizar". Marque outro conceito ou gere um novo mapa.',
+          'info'
+        );
+        return null;
+      }
+      if (pendingItems.length > newCardLimit) {
+        showStatus(
+          `Há ${pendingItems.length} conceitos em "Memorizar" e o limite é ${newCardLimit}. Mude ${pendingItems.length - newCardLimit} de destino ou aumente o limite.`,
+          'error'
+        );
+        return null;
+      }
+
+      let signal = externalSignal;
+      if (!signal) {
+        abortControllerRef.current?.abort();
+        const controller = new AbortController();
+        abortControllerRef.current = controller;
+        signal = controller.signal;
+        startTimer({
+          phase: 'batches',
+          label: `Criando ${pendingItems.length} card(s) escolhido(s)...`,
+          currentBatch: 0,
+          totalBatches: 1,
+          cardsReady: 0,
+          elapsedSec: 0,
+        });
+      }
+      setIsGeneratingDeck(true);
+
+      try {
+        const roundMap: ClinicalMapResponse = { ...clinicalMap, items: pendingItems };
+        const roundGapIds = new Set(pendingItems.flatMap((i) => i.gapIds || []));
+        const roundGaps = getEligibleGaps(learningGaps).filter((g) => roundGapIds.has(g.id));
+        const preparedPdfs = await ensurePdfsUploadedToGemini(pdfs, signal);
+        const apiPdfs = serializePdfsForApi(preparedPdfs);
+        const takenIds = [...(extractedMeta.existingIds || []), ...cards.map((c) => Number(c.id))]
+          .filter(Number.isFinite);
+
+        const data = await fetchJsonWithTimeout<{
+          notes?: Array<CanonicalCard & { mapItemId?: string }>;
+          copiedCount?: number;
+          fallback?: boolean;
+          error?: string;
+        }>('/api/gemini/generate-deck', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            mode: 'selective',
+            newCardLimit,
+            learningGaps: roundGaps,
+            deckKey: effectiveKey,
+            pdfs: apiPdfs,
+            pdfImagesCatalog: buildPdfImagesCatalog(preparedPdfs),
+            clinicalMap: roundMap,
+            existingMetadata: { existingIds: takenIds, mediaTags: [] },
+            nextNewIdStart: Math.max(171000100, ...takenIds) + 1,
+            deckOutline: cards.map((c) => ({
+              batch: 'existente',
+              id: c.id,
+              summary: `${c.topic}: ${c.question}`.replace(/<[^>]+>/g, ' '),
+            })),
+            model: selectedModel,
+          }),
+          timeoutMs: 185_000,
+          signal,
+        });
+        if (data?.fallback || data?.error) throw new Error(data.error || 'IA indisponível');
+
+        const itemIdByCardId = new Map<number, string>();
+        const notes = (data.notes || []).map(({ mapItemId, ...card }) => {
+          itemIdByCardId.set(Number(card.id), String(mapItemId || ''));
+          return card as CanonicalCard;
+        });
+
+        // Os existentes entram só como referência de duplicidade; apenas os novos são aproveitados.
+        const { cards: curated } = curateAndRebalanceDeck(
+          [...cards, ...notes],
+          {
+            existingIds: [...takenIds, ...notes.map((n) => Number(n.id))],
+            mediaTags: [],
+            detectedDeckKey: effectiveKey,
+            rawCards: [],
+          },
+          effectiveKey,
+          roundMap,
+          {
+            skipTemplateGapAdditions: true,
+            availableMediaNames,
+            preserveLocalAudio: true,
+            blockedImageFilenames: blockedImagesRef.current,
+          }
+        );
+        const curatedNew = curated.filter((c) => itemIdByCardId.has(Number(c.id)));
+        const newCards = await repairSelectiveCards(
+          curatedNew,
+          new Map(),
+          roundMap,
+          apiPdfs,
+          roundGaps,
+          signal
+        );
+        if (signal.aborted) return null;
+
+        if (newCards.length > 0) {
+          const cardIdByItemId = new Map(
+            newCards.map((c) => [itemIdByCardId.get(Number(c.id)) || '', Number(c.id)])
+          );
+          const doneGapIds = new Set(
+            pendingItems
+              .filter((i) => cardIdByItemId.has(i.id))
+              .flatMap((i) => i.gapIds || [])
+          );
+          const remainingGaps = learningGaps.filter((g) => !doneGapIds.has(g.id));
+          setCards((prev) => [...prev, ...newCards]);
+          setCurationStats(null);
+          setLearningGaps((prev) => prev.filter((g) => !doneGapIds.has(g.id)));
+          setClinicalMap((prev) =>
+            prev && prev.mode === 'selective'
+              ? {
+                  ...prev,
+                  gapSignature: computeGapSignature(remainingGaps),
+                  items: prev.items.map((i) =>
+                    cardIdByItemId.has(i.id)
+                      ? { ...i, generatedCardId: cardIdByItemId.get(i.id) }
+                      : i
+                  ),
+                }
+              : prev
+          );
+        }
+
+        const missing = pendingItems.length - newCards.length;
+        const copied = data.copiedCount || 0;
+        showStatus(
+          `${newCards.length} card(s) novo(s) adicionado(s); ${cards.length} existente(s) mantido(s).${
+            missing > 0
+              ? ` ${missing} conceito(s) ficaram sem card${
+                  copied > 0 ? ` (${copied} descartado(s) por copiar a questão)` : ' (podem já estar no deck)'
+                }.`
+              : ''
+          }`,
+          missing > 0 ? 'info' : 'success'
+        );
+        if (!externalSignal && newCards.length > 0) {
+          void autoResolveDeckMissingImages([...cards, ...newCards], availableMediaNames);
+        }
+        return { newCards, roundMap };
+      } catch (err) {
+        if (!(err instanceof DOMException && err.name === 'AbortError')) {
+          const msg = err instanceof Error ? err.message : 'erro desconhecido';
+          showStatus(`Não foi possível criar os cards (${msg}). Nada foi alterado.`, 'error');
+        }
+        return null;
+      } finally {
+        setIsGeneratingDeck(false);
+        if (!externalSignal) stopTimerAndReset();
+      }
+    },
+    [
+      autoResolveDeckMissingImages,
+      availableMediaNames,
+      cards,
+      clinicalMap,
+      deckKey,
+      ensurePdfsUploadedToGemini,
+      extractedMeta,
+      learningGaps,
+      newCardLimit,
+      pdfs,
+      repairSelectiveCards,
+      selectedModel,
+      setCards,
+      setClinicalMap,
+      setCurationStats,
+      setLearningGaps,
+      showStatus,
+      startTimer,
+      stopTimerAndReset,
+    ]
+  );
+
   const handleRecreateCanonicalDeck = useCallback(
     async (
       mapOverride?: ClinicalMapResponse,
       sourceCardsOverride?: CanonicalCard[],
       externalSignal?: AbortSignal
     ): Promise<CanonicalCard[] | null> => {
+      if (!mapOverride && clinicalMap?.mode === 'selective') {
+        showStatus(
+          'Este mapa é do modo seletivo. Gere um mapa de cobertura completa antes de reconstruir o deck.',
+          'error'
+        );
+        return null;
+      }
       const effectiveKey = sanitizeDeckKey(
         deckKey.trim() || extractedMeta.detectedDeckKey || 'tema_clinico_internato'
       );
@@ -1469,6 +1829,131 @@ export function useBatchDeckGenerator(params: {
     ]
   );
 
+  const handleRunSelectivePipeline = useCallback(async () => {
+    const effectiveKey = sanitizeDeckKey(
+      deckKey.trim() || extractedMeta.detectedDeckKey || 'tema_clinico_internato'
+    );
+    const isMapCurrent =
+      clinicalMap?.mode === 'selective' &&
+      clinicalMap.deckKey === effectiveKey &&
+      clinicalMap.gapSignature === computeGapSignature(learningGaps);
+    // A seleção é sempre do estudante: sem mapa atual, o fluxo para após gerá-lo.
+    if (!isMapCurrent) {
+      await handleGenerateClinicalMap();
+      return;
+    }
+
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    const { signal } = controller;
+    const gapsAtStart = getEligibleGaps(learningGaps);
+
+    setIsRunningFullPipeline(true);
+    setFinalVerificationReport(null);
+    startTimer({
+      phase: 'batches',
+      label: 'Etapa 1/3: Criando somente os cards escolhidos...',
+      currentBatch: 1,
+      totalBatches: 3,
+      cardsReady: cards.length,
+      elapsedSec: 0,
+    });
+    const setStage = (stage: number, phase: GenerationProgress['phase'], label: string) =>
+      setProgress((prev) =>
+        prev ? { ...prev, phase, currentBatch: stage, label: `Etapa ${stage}/3: ${label}` } : prev
+      );
+
+    try {
+      const result = await handleGenerateSelectiveCards(signal);
+      if (signal.aborted || !result || result.newCards.length === 0) return;
+      const { roundMap } = result;
+      const newIds = new Set(result.newCards.map((c) => c.id));
+
+      setStage(2, 'images', 'Validando imagens dos cards...');
+      const resolvedDeck = await autoResolveDeckMissingImages(
+        [...cards, ...result.newCards],
+        availableMediaNames
+      );
+      if (signal.aborted) return;
+      const newCards = resolvedDeck.filter((c) => newIds.has(c.id));
+
+      setStage(3, 'verify', 'Verificando os cards novos...');
+      let report = await handleVerifyDeckAdequacy(newCards, roundMap, signal);
+      if (signal.aborted || !report) return;
+
+      const fixes = new Map(
+        report.weakCardFixes
+          .filter((f) => newIds.has(f.cardId))
+          .map((f) => [f.cardId, `${f.issue} -> ${f.fixInstruction}`])
+      );
+      if (fixes.size > 0) {
+        setStage(3, 'repair', 'Corrigindo os pontos encontrados...');
+        const preparedPdfs = await ensurePdfsUploadedToGemini(pdfs, signal);
+        const fixed = await repairSelectiveCards(
+          newCards,
+          fixes,
+          roundMap,
+          serializePdfsForApi(preparedPdfs),
+          gapsAtStart,
+          signal
+        );
+        if (signal.aborted) return;
+        const fixedById = new Map(fixed.map((c) => [c.id, c]));
+        setCards((prev) => prev.map((c) => fixedById.get(c.id) ?? c));
+        const fixedDeck = await autoResolveDeckMissingImages(
+          resolvedDeck.map((c) => fixedById.get(c.id) ?? c),
+          availableMediaNames
+        );
+        if (signal.aborted) return;
+        report = await handleVerifyDeckAdequacy(
+          fixedDeck.filter((c) => newIds.has(c.id)),
+          roundMap,
+          signal
+        );
+      }
+      if (signal.aborted) return;
+
+      const missing = roundMap.items.length - newIds.size;
+      showStatus(
+        `${newIds.size} card(s) novo(s) adicionado(s)${
+          missing > 0 ? `; ${missing} conceito(s) ficaram sem card` : ''
+        }.${
+          report
+            ? ` Verificação dos novos: nota ${report.overallScore}/10 (${report.approved ? 'aprovado' : 'revise os avisos'}).`
+            : ' A verificação final não foi concluída.'
+        }`,
+        report?.approved && missing === 0 ? 'success' : 'info'
+      );
+    } catch (err) {
+      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+        const msg = err instanceof Error ? err.message : 'erro inesperado';
+        showStatus(`Fluxo seletivo interrompido (${msg}).`, 'error');
+      }
+    } finally {
+      setIsRunningFullPipeline(false);
+      stopTimerAndReset();
+    }
+  }, [
+    autoResolveDeckMissingImages,
+    availableMediaNames,
+    cards,
+    clinicalMap,
+    deckKey,
+    ensurePdfsUploadedToGemini,
+    extractedMeta,
+    handleGenerateClinicalMap,
+    handleGenerateSelectiveCards,
+    handleVerifyDeckAdequacy,
+    learningGaps,
+    pdfs,
+    repairSelectiveCards,
+    setCards,
+    showStatus,
+    startTimer,
+    stopTimerAndReset,
+  ]);
+
   const handleRunFullPipeline = useCallback(async () => {
     abortControllerRef.current?.abort();
     const controller = new AbortController();
@@ -1493,7 +1978,7 @@ export function useBatchDeckGenerator(params: {
     try {
       // 1. Mapa Clínico
       const activeMap = await handleGenerateClinicalMap(signal);
-      if (signal.aborted) return;
+      if (signal.aborted || !activeMap) return;
 
       // 2. Auditoria card-a-card (se houver deck anterior)
       let cardsForRebuild = existingCards;
@@ -1785,10 +2270,12 @@ export function useBatchDeckGenerator(params: {
     handleGenerateClinicalMap,
     handleDeepenGuidelines,
     handleAuditExistingDeck,
-    handleRecreateCanonicalDeck,
+    handleRecreateCanonicalDeck: isSelective
+      ? () => handleGenerateSelectiveCards()
+      : () => handleRecreateCanonicalDeck(),
     handleAutoRepairAllFlagged,
     handleAutoRepairSingleCardWithAi,
     handleVerifyDeckAdequacy,
-    handleRunFullPipeline,
+    handleRunFullPipeline: isSelective ? handleRunSelectivePipeline : handleRunFullPipeline,
   };
 }

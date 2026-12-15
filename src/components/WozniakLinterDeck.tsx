@@ -845,7 +845,7 @@ export const WozniakLinterDeck: React.FC<WozniakLinterDeckProps> = ({
                     : '⚠️ Verificação Final: Ajustes Recomendados'}
                 </span>
                 <span className="px-2 py-0.5 rounded bg-slate-900/90 border border-slate-700 font-mono text-[11px] tabular-nums">
-                  Nota {finalVerificationReport.overallScore}/10 · Cobertura Mapa{' '}
+                  Nota {finalVerificationReport.overallScore}/10 · Cobertura dos selecionados{' '}
                   {finalVerificationReport.mapCoveragePct}%
                 </span>
               </div>

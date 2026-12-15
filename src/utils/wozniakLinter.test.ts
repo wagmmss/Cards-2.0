@@ -2119,6 +2119,34 @@ test('Lote 4: syncDeckToAnkiConnect uses deck-scoped tags, deck-scoped nid fallb
   assert.equal(note3Tags.includes('fsrs_id:cardio_ecg:3'), true);
 });
 
+test('lintCard flags compound sequence+duration question and plural open-set without article ("quais achados...")', () => {
+  const compoundSeqDuration: CanonicalCard = {
+    id: 1796165000001,
+    type: 'basic',
+    topic: 'Apendicite complicada - Conduta perioperatória',
+    question:
+      'Paciente com apendicite perfurada e líquido livre difuso. Qual a sequência terapêutica e a duração do antibiótico pós-controle?',
+    answer: 'Reposição volêmica, antibiótico terapêutico (3–5 dias) e videolaparoscopia.',
+    hint: '<b>Comentário:</b> Na <b>apendicite complicada</b>, inicia-se antibiótico terapêutico já na estabilização, diferente da <b>não complicada</b> que usa dose única.',
+  };
+  const openSetNoArticle: CanonicalCard = {
+    id: 1796165000002,
+    type: 'basic',
+    topic: 'Litíase vesicular - Indicação operatória',
+    question:
+      'Na colelitíase assintomática, quais achados na vesícula ou comorbidades indicam colecistectomia profilática?',
+    answer: 'Vesícula em porcelana, pólipo > 1 cm, cálculo ≥ 3 cm ou anemia hemolítica.',
+    hint: '<b>Comentário:</b> Essas exceções elevam o risco de <b>neoplasia vesicular</b> ou complicações biliares graves, diferente da <b>colelitíase assintomática comum</b>.',
+  };
+
+  const res1 = lintCard(compoundSeqDuration);
+  assert.equal(res1.warnings.some((w) => w.code === 'COMPOUND_QUESTION'), true);
+
+  const res2 = lintCard(openSetNoArticle);
+  assert.equal(res2.warnings.some((w) => w.code === 'MATUSCHAK_UNFOCUSED_SET'), true);
+});
+
+
 
 
 

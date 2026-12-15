@@ -2223,10 +2223,13 @@ export function lintCard(
   const compoundRegex1 = /\bqual\b[^?]{3,65}\be\s+(?:qual|quais|como|quando|onde)\b/i;
   const compoundRegex2 =
     /\b(?:qual|quais)\s+(?:é\s+|são\s+)?(?:o|a|os|as)?\s*(?:diagn[oó]stico|hip[oó]tese|agente|etiologia|classifica[cç][aã]o|est[aá]gio|achado|parede|mecanismo|escore)(?:\s+[a-zà-ú0-9_-]+){0,3}\s+e\s+(?:qual\s+)?(?:a\s+|o\s+|os\s+|as\s+)?(?:conduta|tratamento|manejo|exame|droga|f[áa]rmaco|terapia|antiarr[ií]tmico|ant[ií]doto|dose|art[eé]ria|interven[cç][aã]o)\b/i;
+  const compoundRegex3 =
+    /\b(?:qual|quais)\s+(?:é\s+|são\s+)?(?:o|a|os|as)?\s*(?:conduta|tratamento|manejo|sequ[êe]ncia|esquema|abordagem|exame|procedimento)(?:\s+[a-zà-ú0-9_-]+){0,3}\s+e\s+(?:qual\s+)?(?:a\s+|o\s+|os\s+|as\s+)?(?:dura[cç][aã]o|prazo|tempo|dose|posologia|via|seguimento|exame|conduta|crit[eé]rio)\b/i;
   const hasCompoundQuestion =
     questionMarkCount > 1 ||
     compoundRegex1.test(visibleQuestion) ||
-    compoundRegex2.test(visibleQuestion);
+    compoundRegex2.test(visibleQuestion) ||
+    compoundRegex3.test(visibleQuestion);
 
   if (hasCompoundQuestion) {
     warnings.push({
@@ -2240,7 +2243,7 @@ export function lintCard(
 
   // 7B. Matuschak Focused & Tractable: Prohibit unfocused plural list/set enumerations ("Quais são as causas/critérios...?", "Cite...", or numbered lists)
   const unfocusedSetRegex =
-    /\b(?:quais\s+(?:s[aã]o\s+)?(?:os|as)\s+(?:\d+\s+)?(?:principais\s+)?(?:causas|crit[eé]rios|sintomas|sinais|fatores|manifesta[cç][oõ]es|complica[cç][oõ]es|indica[cç][oõ]es|contraindica[cç][oõ]es|agentes|etapas|tipos)|cite\s+(?:os|as|\d+)|liste\s+(?:os|as))\b/i;
+    /\b(?:quais\s+(?:s[aã]o\s+)?(?:(?:os|as)\s+)?(?:\d+\s+)?(?:principais\s+)?(?:causas|crit[eé]rios|sintomas|sinais|fatores|manifesta[cç][oõ]es|complica[cç][oõ]es|indica[cç][oõ]es|contraindica[cç][oõ]es|agentes|etapas|tipos|achados|condi[cç][oõ]es|situa[cç][oõ]es|exce[cç][oõ]es)|cite\s+(?:os|as|\d+)|liste\s+(?:os|as))\b/i;
   const answerNumberedListRegex = /(?:^|\s)(?:1[.)]\s+.+2[.)]\s+|[-•]\s+.+[-•]\s+)/;
   if (
     unfocusedSetRegex.test(visibleQuestion) ||
@@ -2784,6 +2787,9 @@ export function reconcileDeckIdsAndMedia(
     candidateMaxIds.length > 0 && Math.max(...candidateMaxIds) > 0
       ? Math.max(...candidateMaxIds)
       : 171000100;
+  // IDs novos acima deste teto são estáveis: recalcular o teto com os próprios cards gerados
+  // renumerava cards já sincronizados a cada curadoria e perdia o histórico FSRS.
+  const maxOriginalId = existingIdSet.size > 0 ? Math.max(...Array.from(existingIdSet)) : 0;
   let nextSequentialId = maxExistingId + 1;
   const usedIds = new Set<number>();
 
@@ -2809,7 +2815,7 @@ export function reconcileDeckIdsAndMedia(
       usedIds.add(preservedId);
     } else if (
       Number.isFinite(incomingId) &&
-      incomingId > maxExistingId &&
+      incomingId > maxOriginalId &&
       !usedIds.has(incomingId)
     ) {
       preservedId = incomingId;
@@ -2832,21 +2838,35 @@ export function reconcileDeckIdsAndMedia(
     if (originalCard) {
       const hasNewImage = /<img\b/i.test(question) || /<img\b/i.test(hint);
       const origQMedia = new Set(extractMediaFromString(originalCard.question || ''));
+      const extractAudioBase = (tag: string): string => {
+        const m = tag.match(/\bsrc=["']([^"']+)["']/i) || tag.match(/\[sound:([^\]]+)\]/i);
+        return (m?.[1] || '').trim().split(/[\\/]/).pop()?.toLowerCase() || '';
+      };
+      const presentAudioBases = new Set(
+        extractMediaFromString(`${question} ${hint}`)
+          .filter((t) => /^<audio|^\[sound:/i.test(t))
+          .map(extractAudioBase)
+          .filter(Boolean)
+      );
       const origMedia = extractMediaFromString(
         `${originalCard.question} ${originalCard.answer} ${originalCard.hint}`
       );
       for (const mediaTag of origMedia) {
         if (!question.includes(mediaTag) && !hint.includes(mediaTag)) {
-          if (mediaTag.startsWith('<audio') || mediaTag.startsWith('[sound:')) {
+          if (/^<audio|^\[sound:/i.test(mediaTag)) {
             const srcMatch =
               mediaTag.match(/\bsrc=["']([^"']+)["']/i) ||
               mediaTag.match(/\[sound:([^\]]+)\]/i);
             const rawSrc = (srcMatch?.[1] || '').trim();
             const baseSrc = rawSrc.split(/[\\/]/).pop()?.toLowerCase() || '';
+            if (baseSrc && presentAudioBases.has(baseSrc)) {
+              continue;
+            }
             const isRemoteOrEmbedded = /^(?:https?:\/\/|data:)/i.test(rawSrc);
             const isAvailableLocal = Boolean(availableAudioSet && baseSrc && availableAudioSet.has(baseSrc));
             if (isRemoteOrEmbedded || preserveLocalAudio || isAvailableLocal) {
               hint = `${hint} ${mediaTag}`.trim();
+              if (baseSrc) presentAudioBases.add(baseSrc);
             }
           } else if (!hasNewImage && !allowImageRemoval) {
             const imgSrcMatch = mediaTag.match(/\bsrc=["']([^"']+)["']/i);

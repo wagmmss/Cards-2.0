@@ -1,4 +1,4 @@
-import { MedicalImageResult } from '../types/deck';
+import { LearningGap, MedicalImageResult } from '../types/deck';
 import { resolveLocalMediaFilename } from './wozniakLinter';
 
 export interface ParsedCardImage {
@@ -132,6 +132,21 @@ export async function fetchBlobWithTimeout(
   } finally {
     cleanup();
   }
+}
+
+export async function fetchMedquestErrorsApi(params: {
+  area: string;
+  search: string;
+  since?: string;
+  includeRecovered: boolean;
+  excludeIds: number[];
+}): Promise<{ total: number; gaps: LearningGap[] }> {
+  return fetchJsonWithTimeout('/api/medquest/errors', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+    timeoutMs: 60_000,
+  });
 }
 
 export async function searchMedicalImagesApi(

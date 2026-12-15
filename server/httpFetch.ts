@@ -45,13 +45,15 @@ export function isSafeExternalUrl(rawUrl: string): boolean {
 export async function safeFetchWithRedirectValidation(
   rawUrl: string,
   init: RequestInit,
-  maxRedirects = 3
+  maxRedirects = 3,
+  allowUrl?: (url: string) => boolean
 ): Promise<globalThis.Response> {
   let currentUrl = rawUrl;
   for (let hop = 0; hop <= maxRedirects; hop++) {
     if (!isSafeExternalUrl(currentUrl)) {
       throw new Error('URL externa inválida ou bloqueada por política SSRF.');
     }
+    if (allowUrl && !allowUrl(currentUrl)) throw new Error('URL indisponível para esta consulta.');
     const resp = await fetch(currentUrl, {
       ...init,
       redirect: 'manual',

@@ -10,9 +10,44 @@ export type GeminiModelOption =
   | 'gemini-3.1-flash-lite';
 export type CardType = 'basic' | 'cloze';
 
+export type GenerationMode = 'selective' | 'full';
+export type LearningDestination = 'memorize' | 'consult' | 'known';
+export type LearningGapCause = 'memory' | 'confusion' | 'reasoning' | 'attention';
+
+export interface LearningGapQuestion {
+  questionId: number;
+  institution: string;
+  year: number | null;
+  area: string;
+  stem: string;
+  alternatives: Array<{ letter: string; text: string }>;
+  correctLetter: string;
+  selectedLetter: string;
+  wrongCount: number;
+  lastWrongAt: string;
+  hasImage: boolean;
+  /** Errou e acertou em uma tentativa posterior. */
+  recovered?: boolean;
+  firstCorrectAfterAt?: string | null;
+  recoveredSameSession?: boolean;
+  imageUrls?: string[];
+  /** Discursiva autoavaliada como errada; não traz alternativas nem gabarito. */
+  isDiscursive?: boolean;
+}
+
+export interface LearningGap {
+  id: string;
+  source: 'manual' | 'medquest';
+  topic: string;
+  note: string;
+  /** Definida pelo estudante; sem causa, a lacuna nunca é enviada à IA. */
+  cause?: LearningGapCause;
+  question?: LearningGapQuestion;
+}
+
 export interface ExamReference {
   institution: string;
-  year: number;
+  year?: number | null;
   question_id: number;
   source?: string;
 }
@@ -150,6 +185,11 @@ export interface ClinicalMapItem {
   guidelineNote: string;
   targetCardType: CardType;
   checked: boolean;
+  // Modo seletivo: `checked` acompanha sempre `destination === 'memorize'`
+  destination?: LearningDestination;
+  destinationReason?: string;
+  gapIds?: string[];
+  generatedCardId?: number;
 }
 
 export interface GroundingSource {
@@ -162,6 +202,9 @@ export interface ClinicalMapResponse {
   specialty: string;
   deckKey: string;
   profile?: DomainProfile;
+  mode?: GenerationMode;
+  gapSignature?: string;
+  uncoveredGapIds?: string[];
   items: ClinicalMapItem[];
   guidelineUpdates: string[];
   groundingSources: GroundingSource[];

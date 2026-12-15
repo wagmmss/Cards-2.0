@@ -3,6 +3,7 @@ import { TopBar } from './components/TopBar';
 import { StepFlowNav } from './components/StepFlowNav';
 import { GenerationProgressBanner } from './components/GenerationProgressBanner';
 import { InputPanel } from './components/InputPanel';
+import { LearningGapsPanel } from './components/LearningGapsPanel';
 import { ClinicalMapSection } from './components/ClinicalMapSection';
 import { WozniakLinterDeck } from './components/WozniakLinterDeck';
 import { QuickReviewModal } from './components/QuickReviewModal';
@@ -19,6 +20,7 @@ import {
   DomainProfile,
   ExtractedDeckMetadata,
   GeminiModelOption,
+  LearningDestination,
   MedicalImageResult,
   PdfExtractedImage,
   PriorityLevel,
@@ -36,6 +38,11 @@ import {
   surgicalRepairCardLocal,
 } from './utils/wozniakLinter';
 import { sanitizeDeckKey } from './utils/apiClient';
+import {
+  getMedquestQuestionIdsInDeck,
+  getPendingMemorizeItems,
+  setItemDestination,
+} from './utils/learningGaps';
 import { collectAllMaterialImages } from './utils/materialImageMatcher';
 import {
   buildGenericClinicalMap,
@@ -46,6 +53,7 @@ import {
   useDeckPersistence,
 } from './hooks/useDeckPersistence';
 import { useImageAutoResolver } from './hooks/useImageAutoResolver';
+import { useSelectiveSettings } from './hooks/useSelectiveSettings';
 import { useBatchDeckGenerator } from './hooks/useBatchDeckGenerator';
 import { useDeckExporter } from './hooks/useDeckExporter';
 
@@ -84,6 +92,20 @@ export default function App() {
   );
   const [curationStats, setCurationStats] = useState<DeckCurationStats | null>(
     () => initialSnapshot?.curationStats ?? null
+  );
+
+  const {
+    generationMode,
+    setGenerationMode,
+    newCardLimit,
+    setNewCardLimit,
+    learningGaps,
+    setLearningGaps,
+  } = useSelectiveSettings();
+  const usedQuestionIds = useMemo(() => getMedquestQuestionIdsInDeck(cards), [cards]);
+  const pendingMemorizeIds = useMemo(
+    () => new Set(getPendingMemorizeItems(clinicalMap, cards).map((i) => i.id)),
+    [clinicalMap, cards]
   );
 
   const [manualStep, setManualStep] = useState<1 | 2 | 3 | 4 | null>(null);
@@ -223,6 +245,10 @@ export default function App() {
     setCurationStats,
     availableMediaNames,
     blockedImageFilenames,
+    generationMode,
+    newCardLimit,
+    learningGaps,
+    setLearningGaps,
     autoResolveDeckMissingImages,
     showStatus,
   });
@@ -456,6 +482,19 @@ export default function App() {
     );
   };
 
+  const handleSetItemDestination = (id: string, destination: LearningDestination) => {
+    setClinicalMap((prev) =>
+      prev
+        ? {
+            ...prev,
+            items: prev.items.map((item) =>
+              item.id === id ? setItemDestination(item, destination) : item
+            ),
+          }
+        : prev
+    );
+  };
+
   const handleToggleItemCardType = (id: string) => {
     setClinicalMap((prev) =>
       prev
@@ -494,6 +533,7 @@ export default function App() {
             guidelineNote: 'Adicionado manualmente',
             targetCardType,
             checked: true,
+            ...(base.mode === 'selective' ? { destination: 'memorize' as const } : {}),
           },
         ],
       };
@@ -524,7 +564,14 @@ export default function App() {
           concept: mc.concept,
           guidelineNote: 'Lacuna identificada na Verificação Final',
           targetCardType: mc.recommendedType || 'basic',
-          checked: true,
+          checked: base.mode !== 'selective',
+          // No seletivo, um aviso de omissão só vira card se o estudante escolher
+          ...(base.mode === 'selective'
+            ? {
+                destination: 'consult' as const,
+                destinationReason: 'Omissão crítica apontada na verificação. Você decide o destino.',
+              }
+            : {}),
         }));
 
       if (newItems.length > 0) {
@@ -535,7 +582,11 @@ export default function App() {
       }
       showStatus(
         newItems.length > 0
-          ? `${newItems.length} lacuna(s) adicionada(s) ao Mapa Clínico (Passo 2). Clique em "Recriar Deck JSON" para incorporá-las.`
+          ? `${newItems.length} lacuna(s) adicionada(s) ao Mapa Clínico. ${
+              base.mode === 'selective'
+                ? 'Mude para "Memorizar" só as que devem virar card.'
+                : 'Clique em "Recriar Deck JSON" para incorporá-las.'
+            }`
           : 'Essas lacunas já estão listadas no Mapa Clínico.',
         newItems.length > 0 ? 'success' : 'info'
       );
@@ -781,11 +832,27 @@ export default function App() {
           guidCount={Object.keys(guidRegistry.entries).length}
           onImportGuidRegistry={handleImportGuidRegistry}
           onExportGuidRegistry={exportGuidRegistryFile}
+          isSelective={generationMode === 'selective'}
+          selectivePanel={
+            <LearningGapsPanel
+              mode={generationMode}
+              onModeChange={setGenerationMode}
+              newCardLimit={newCardLimit}
+              onNewCardLimitChange={setNewCardLimit}
+              gaps={learningGaps}
+              onGapsChange={setLearningGaps}
+              usedQuestionIds={usedQuestionIds}
+              disabled={isGeneratingMap || isGeneratingDeck || isRunningFullPipeline}
+            />
+          }
         />
 
         <ClinicalMapSection
           clinicalMap={clinicalMap}
           onToggleMapItem={handleToggleMapItem}
+          onSetItemDestination={handleSetItemDestination}
+          pendingMemorizeIds={pendingMemorizeIds}
+          newCardLimit={newCardLimit}
           onToggleItemCardType={handleToggleItemCardType}
           onAddCustomMapItem={handleAddCustomMapItem}
           onDeepenGuidelines={(focusQuery) => void handleDeepenGuidelines(focusQuery)}
@@ -815,7 +882,9 @@ export default function App() {
           pdfCount={pdfs.length}
           onOpenPdfGallery={(cardId, tab) => openPdfGallery(cardId ?? null, tab || 'extracted')}
           deckAuditReport={deckAuditReport}
-          onAuditExistingDeck={() => void handleAuditExistingDeck()}
+          onAuditExistingDeck={
+            generationMode === 'full' ? () => void handleAuditExistingDeck() : undefined
+          }
           isAuditingDeck={isAuditingDeck}
           finalVerificationReport={finalVerificationReport}
           onVerifyDeckAdequacy={() => void handleVerifyDeckAdequacy()}
@@ -848,7 +917,9 @@ export default function App() {
           onExportApkg={() => void handleExportApkg()}
           isExportingBundle={isExportingBundle}
           isExportingApkg={isExportingApkg}
-          onRecreateCanonicalDeck={() => void handleRecreateCanonicalDeck()}
+          onRecreateCanonicalDeck={
+            generationMode === 'full' ? () => void handleRecreateCanonicalDeck() : undefined
+          }
           isGeneratingDeck={isGeneratingDeck}
           onAddMissingConceptsToMap={handleAddMissingConceptsToMap}
         />

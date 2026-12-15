@@ -9,7 +9,15 @@
     "start": "node server.js",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "erros": "tsx scripts/medquest-erros.ts",
+    "erros:contexto": "tsx scripts/erros-contexto.ts",
+    "erros:validar": "tsx scripts/erros-validar.ts",
+    "erros:aplicar": "tsx scripts/erros-aplicar.ts",
+    "aula:contexto": "tsx scripts/aula-contexto.ts",
+    "aula:validar": "tsx scripts/aula-validar.ts",
+    "aula:aplicar": "tsx scripts/aula-aplicar.ts",
+    "test": "tsx --test server/selective.test.ts server/pipeline.test.ts server/mediaSearch.test.ts server/aulaWorkflow.test.ts server/errosSync.test.ts src/utils/wozniakLinter.test.ts"
   },
   "dependencies": {
     "@google/genai": "^3.3.0",
